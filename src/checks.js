@@ -1,0 +1,81 @@
+// The things Glyph needs, checked by the cron trigger every 5 minutes.
+// Each check returns { state: "up" | "slow" | "down", note }.
+
+const UA = "glyph-status (+https://status.glyph.my)";
+const TIMEOUT_MS = 10000;
+const SLOW_MS = 5000;
+
+// Where the app reads (glyph-apps/crates/glyph-core): plugins/mod.rs INDEX_URL,
+// updater.rs (api.github.com/repos/{repo}/releases, repo = config.rs RELEASES_REPO).
+const RELEASES_REPO = "glyphmusic/apps";
+const PLUGIN_INDEX = "https://raw.githubusercontent.com/glyphmusic/plugins/main/index.json";
+
+export const SERVICES = [
+  { id: "site", name: "Website", desc: "glyph.my", url: "https://glyph.my/", check: page },
+  { id: "server", name: "Glyph server", desc: "Search, sync, accounts and jams", url: "https://api.glyph.my/v1/health", check: health },
+  { id: "docs", name: "Docs", desc: "docs.glyph.my", url: "https://docs.glyph.my/", check: page },
+  { id: "updates", name: "App updates", desc: "New versions of the app, from GitHub", url: `https://api.github.com/repos/${RELEASES_REPO}/releases?per_page=1`, check: releases },
+  { id: "plugins", name: "Plugin list", desc: "The checked plugins in the app, from GitHub", url: PLUGIN_INDEX, check: pluginIndex },
+];
+
+async function get(url, accept) {
+  const start = Date.now();
+  const res = await fetch(url, {
+    headers: { "user-agent": UA, accept: accept || "*/*" },
+    redirect: "follow",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+    cf: { cacheTtl: 0 },
+  });
+  return { res, ms: Date.now() - start };
+}
+
+const speed = (ms) => (ms > SLOW_MS ? "slow" : "up");
+
+async function page(svc) {
+  const { res, ms } = await get(svc.url, "text/html");
+  if (!res.ok) return { state: "down", note: `HTTP ${res.status}`, ms };
+  const text = await res.text();
+  if (!/glyph/i.test(text)) return { state: "slow", note: "Page looks wrong", ms };
+  return { state: speed(ms), note: "", ms };
+}
+
+async function health(svc) {
+  const { res, ms } = await get(svc.url, "application/json");
+  if (!res.ok) return { state: "down", note: `HTTP ${res.status}`, ms };
+  try { await res.json(); } catch { return { state: "slow", note: "Odd answer", ms }; }
+  return { state: speed(ms), note: "", ms };
+}
+
+async function releases(svc) {
+  const { res, ms } = await get(svc.url, "application/vnd.github+json");
+  // GitHub limits calls without a key per address; Workers share addresses.
+  // Then ask the plain repo page instead, which has no such limit.
+  if (res.status === 403 || res.status === 429) {
+    const page = await get(`https://github.com/${RELEASES_REPO}/releases`, "text/html");
+    if (!page.res.ok) return { state: "down", note: `HTTP ${page.res.status}`, ms: page.ms };
+    return { state: speed(page.ms), note: "", ms: page.ms };
+  }
+  if (!res.ok) return { state: "down", note: `HTTP ${res.status}`, ms };
+  const list = await res.json().catch(() => null);
+  if (!Array.isArray(list) || !list.length) return { state: "slow", note: "No release found", ms };
+  return { state: speed(ms), note: list[0].tag_name || "", ms };
+}
+
+async function pluginIndex(svc) {
+  const { res, ms } = await get(svc.url, "application/json");
+  if (!res.ok) return { state: "down", note: `HTTP ${res.status}`, ms };
+  const data = await res.json().catch(() => null);
+  if (!data) return { state: "slow", note: "Odd answer", ms };
+  return { state: speed(ms), note: "", ms };
+}
+
+export async function runChecks() {
+  return Promise.all(SERVICES.map(async (svc) => {
+    try {
+      return { id: svc.id, ...(await svc.check(svc)) };
+    } catch (e) {
+      const note = e && e.name === "TimeoutError" ? "No answer" : "Can't connect";
+      return { id: svc.id, state: "down", note, ms: null };
+    }
+  }));
+}

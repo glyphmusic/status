@@ -1,0 +1,38 @@
+# status.glyph.my: its own Worker, apart from `server`, so it stays up when
+# the server is down. Deploy with `npx wrangler deploy`.
+name = "status"
+main = "src/index.js"
+compatibility_date = "2025-11-01"
+# fetch() goes out like a normal visitor, so checks of glyph.my (same zone,
+# served by the `server` Worker) see what users see.
+compatibility_flags = ["global_fetch_strictly_public"]
+workers_dev = false
+preview_urls = false
+
+routes = [
+  { pattern = "status.glyph.my", custom_domain = true },
+]
+
+# Checks every 5 minutes (one KV write each: 288 a day, the free plan allows 1000).
+[triggers]
+crons = ["*/5 * * * *"]
+
+# "status": last results + 24 h history (cron). "message": the owner's note
+# (scripts/say.mjs, scripts/clear.mjs).
+[[kv_namespaces]]
+binding = "STATUS"
+id = "9ddf315a422b4f999b9d07ae766a2698"
+
+[[rules]]
+type = "Data"
+globs = ["**/*.ico"]
+fallthrough = true
+
+[observability.logs]
+enabled = true
+
+# The site's background script, inlined into the page as text.
+[[rules]]
+type = "Text"
+globs = ["**/*.txt"]
+fallthrough = true

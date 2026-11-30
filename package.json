@@ -1,0 +1,11 @@
+{
+  "name": "glyph-status",
+  "private": true,
+  "type": "module",
+  "description": "status.glyph.my: is Glyph working?",
+  "scripts": {
+    "deploy": "npx wrangler deploy",
+    "say": "node scripts/say.mjs",
+    "clear": "node scripts/clear.mjs"
+  }
+}
