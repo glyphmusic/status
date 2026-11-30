@@ -10,6 +10,14 @@ const SLOW_MS = 5000;
 const RELEASES_REPO = "glyphmusic/apps";
 const PLUGIN_INDEX = "https://raw.githubusercontent.com/glyphmusic/plugins/main/index.json";
 
+// Names a message can be posted for besides single service ids
+// (scripts/say.mjs --for github). "all" (or nothing) means every part.
+export const GROUPS = {
+  github: ["updates", "plugins"],
+  backend: ["server", "companion"],
+  websites: ["site", "docs"],
+};
+
 export const SERVICES = [
   { id: "site", name: "Website", desc: "glyph.my", url: "https://glyph.my/", check: page },
   { id: "server", name: "Glyph server", desc: "Search, sync, accounts and jams", url: "https://api.glyph.my/v1/health", check: health },

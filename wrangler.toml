@@ -17,11 +17,24 @@ routes = [
 [triggers]
 crons = ["*/5 * * * *"]
 
-# "status": last results + 24 h history (cron). "message": the owner's note
-# (scripts/say.mjs, scripts/clear.mjs).
+# "status": last results + 24 h history (cron). "incidents": the owner's
+# messages (scripts/say.mjs, scripts/clear.mjs through /api/admin/messages).
 [[kv_namespaces]]
 binding = "STATUS"
 id = "9ddf315a422b4f999b9d07ae766a2698"
+
+# Open pages keep a WebSocket to this Durable Object (GET /api/live) and get
+# each new status at once. SQLite class: the only kind the free plan has.
+[[durable_objects.bindings]]
+name = "LIVE"
+class_name = "Live"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Live"]
+
+# Secret ADMIN_TOKEN (npx wrangler secret put ADMIN_TOKEN) guards
+# POST /api/admin/messages, which scripts/say.mjs and clear.mjs use.
 
 [[rules]]
 type = "Data"

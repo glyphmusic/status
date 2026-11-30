@@ -3,7 +3,7 @@
 The status page of Glyph: **https://status.glyph.my**
 
 It is its own Cloudflare Worker (`status`), apart from the `server` Worker and
-from GitHub, so it stays up when they are down. Free plan only (Workers + KV).
+from GitHub, so it stays up when they are down. Free plan only (Workers, KV and one SQLite Durable Object).
 
 ## What it checks
 
@@ -23,60 +23,106 @@ per run = 288 a day; the free plan allows 1000).
 
 ## Post a message
 
-Run these in this folder. Wrangler must be logged in (`npx wrangler login`).
+Run these in this folder. They use the owner's token (the Worker secret
+`ADMIN_TOKEN`), read from `~/.config/glyph/status-token` or the environment
+variable `GLYPH_STATUS_TOKEN`. New token: put a new one in that file, then
+`Get-Content ~/.config/glyph/status-token | npx wrangler secret put ADMIN_TOKEN`.
+
+A message is about some parts of Glyph or about all of it. Parts not named
+keep showing what their checks say.
 
 ```powershell
-node scripts/say.mjs "GitHub has blocked our account. Updates and plugins do not load. We are on it."
+node scripts/say.mjs --for github "GitHub has blocked our account. Updates and plugins do not load. We are on it."
 ```
 
-Yellow (problem) is the default. Other colours:
+```powershell
+node scripts/say.mjs --for server --down "The Glyph server is down. We are on it."
+```
 
 ```powershell
 node scripts/say.mjs --info "Short maintenance tonight at 22:00."
-node scripts/say.mjs --down "Glyph is down. We are on it."
 ```
 
-Remove the message:
+- `--for`: parts `site`, `server`, `companion`, `docs`, `updates`, `plugins`,
+  or groups `github` (updates, plugins), `backend` (server, companion),
+  `websites` (site, docs); several with commas. Without it: all of Glyph.
+- Colour: `--issue` yellow (default), `--down` red, `--info` pink.
+- Saying again for the same parts changes that message; messages for other
+  parts stay. `--id <id>` changes one message by its id.
+
+See what is up (with ids), and remove messages:
+
+```powershell
+node scripts/list.mjs
+```
+
+```powershell
+node scripts/clear.mjs --for github
+```
 
 ```powershell
 node scripts/clear.mjs
 ```
 
-It shows on the page within about a minute. Links in the text become
-clickable.
+(`clear` without `--for` removes every message; `--id <id>` removes one.)
 
-Every message is kept as an incident (KV key `incidents`, 30 days): the
-first `say` starts one, another `say` while it is up changes its text, and
-`clear` ends it. The bars show them as a pink line, and their tooltip shows
-the message that was up then.
+Open pages show the change at once (see Live below). Links in the text
+become clickable. The chip of a part named in a `--down` message turns red,
+in an `--issue` message yellow, and the check result is shown next to it.
 
-## Addresses
+Every message is kept as an incident (KV key `incidents`, 30 days). The bars
+of the parts it was about show it as a pink line, and their tooltip shows the
+message that was up then.
 
-- `GET /` the page. It asks `/api/status` every 5 minutes (and when the tab
-  comes back after that long) and only redraws what changed. The refresh
-  button asks at once, then waits longer after each press (15 s, 30 s, 60 s
-  ... up to 5 min, kept across reloads); failed requests back off the same way. Hover or tap a bar for
-  its half hour: time, state, answer time and the message of that time.
-- `GET /api/status` the same as JSON, for the app later:
-  - `overall`: `ok`, `partial`, `major` or `unknown`
-  - `checked_at`: time of the last check
-  - `message`: the message that is up (`text`, `level`, `since`, `updated`) or `null`
-  - `services`: each with `state` (`up`, `slow`, `down`), `note`, `since`,
-    `uptime_24h` and `history_24h` (one letter per check: `u` works, `s`
-    slow, `d` down)
-  - `checks`: every check of the last 24 h (`t` time, `s` state letters,
-    `m` answer times in ms, `n` why a part was not fine)
-  - `incidents`: past and open messages, newest first (`start`, `end`,
-    `level`, `text`, `updates`)
+## Live
 
-  One answer is shared for 15 seconds per Cloudflare location, so many
-  readers cost few KV reads.
+Open pages keep a WebSocket to `/api/live` (Durable Object `Live`, with
+hibernation, so open sockets cost nothing while nothing happens). It sends
+the whole status after every check and right after a message is posted,
+changed or removed. Without the socket a page falls back to asking every 5
+minutes.
+
+## API
+
+Free to use, `access-control-allow-origin: *`. Also under `/api/v1/...`.
+
+| Address | What |
+| --- | --- |
+| `GET /api` | List of addresses, states, levels and groups |
+| `GET /api/status` | Everything (the app reads this) |
+| `GET /api/summary` | Overall state, open messages, each part's state |
+| `GET /api/services` | Every part |
+| `GET /api/services/{id}` | One part |
+| `GET /api/messages` | Open messages |
+| `GET /api/incidents` | Messages of the last 30 days with every change |
+| `GET /api/live` | WebSocket: `{"t":"status","data":...}` on every change; send `ping`, get `pong` |
+| `POST /api/admin/messages` | Owner only (Bearer token): `say`, `clear`, `list` |
+
+`/api/status`:
+- `overall`: `ok`, `partial`, `major` or `unknown`
+- `checked_at`: time of the last check
+- `messages`: open messages, worst first (`id`, `level`, `text`, `since`,
+  `updated`, `services` = part ids, empty = all of Glyph, `service_names`)
+- `message`: the worst open message, for app versions that know only one
+- `services`: each with `state` (the check: `up`, `slow`, `down`),
+  `shown_state` (the check, or worse when a message says so), `message`
+  (the worst open message about it), `note`, `since`, `uptime_24h` and
+  `history_24h` (one letter per check: `u` works, `s` slow, `d` down)
+- `checks`: every check of the last 24 h (`t` time, `s` state letters,
+  `m` answer times in ms, `n` why a part was not fine)
+- `incidents`: past and open messages, newest first (`id`, `start`, `end`,
+  `level`, `text`, `services`, `updates`)
+- `groups`: the group names `--for` knows
+
+One answer is shared for 15 seconds per Cloudflare location, so many readers
+cost few KV reads.
 
 ## Free plan limits
 
 All Workers of the account share **100,000 requests a day** (reset 00:00 UTC);
 past that they answer with an error until the reset, the server too. So
-readers ask rarely: the page every 5 minutes, the app (Settings > Status and
+readers ask rarely: the page once and then live over its socket (every 5
+minutes without it), the app (Settings > Status and
 the mark next to the profile picture) at start and every 30 minutes, and every
 refresh button waits longer after each press. KV allows 100,000 reads and
 1,000 writes a day; the cron writes about 290 times.
@@ -86,7 +132,8 @@ refresh button waits longer after each press. KV allows 100,000 reads and
 Code in `src/`: `checks.js` = what is checked, `index.js` = cron, KV and
 the JSON, `page.js` = the page and its look (copied from the site's
 `panel.css` and `glow.js` in glyph-server; `glow.js.txt` is that script),
-`client.js.txt` = the live part in the browser (bars, tooltips, updates).
+`client.js.txt` = the live part in the browser (bars, tooltips, live
+socket). `scripts/` = say, clear and list.
 
 ```powershell
 npx wrangler deploy

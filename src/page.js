@@ -19,8 +19,13 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 
 // For browsers without JavaScript: the same facts as plain text.
 function plain(st) {
-  const msg = st.message ? `<div class="note ${esc(st.message.level)}"><div><p>${esc(st.message.text)}</p></div></div>` : "";
-  const rows = st.services.map((s) => `<div class="svc"><div class="srow"><div class="l"><span class="lab">${esc(s.name)}</span><span class="st">${esc(s.description)}</span></div><div class="c"><span class="chip ${s.state}"><i class="dot"></i>${STATE[s.state] || s.state}</span></div></div></div>`).join("");
+  const list = st.messages || (st.message ? [st.message] : []);
+  const msg = list.map((m) => `<div class="note ${esc(m.level)}"><div>${m.service_names && m.service_names.length ? `<div class="nt">${esc(m.service_names.join(", "))}</div>` : ""}<p>${esc(m.text)}</p></div></div>`).join("");
+  const rows = st.services.map((s) => {
+    const shown = s.shown_state || s.state;
+    const own = s.message && !s.message.for_all ? `<div class="smsg ${esc(s.message.level)}">${esc(s.message.text)}</div>` : "";
+    return `<div class="svc"><div class="srow"><div class="l"><span class="lab">${esc(s.name)}</span><span class="st">${esc(s.description)}</span></div><div class="c"><span class="chip ${shown}"><i class="dot"></i>${STATE[shown] || shown}</span></div></div>${own}</div>`;
+  }).join("");
   return `<div class="overall ${st.overall}"><i class="dot"></i><span>${OVERALL[st.overall]}</span></div>${msg}<div class="sl">Parts of Glyph</div><div class="rows">${rows}</div>`;
 }
 
@@ -50,7 +55,7 @@ export function renderPage(st) {
   <div id="live"><noscript>${plain(st)}</noscript></div>
   <footer class="foot">
     <span>This page runs apart from the rest of Glyph, so it stays up when the rest is down.</span>
-    <span><a href="/api/status">JSON</a> · <a href="https://glyph.my/">glyph.my</a></span>
+    <span><a href="/api">API</a> · <a href="https://glyph.my/">glyph.my</a></span>
   </footer>
 </main>
 </div>
@@ -110,6 +115,13 @@ a { color: inherit; text-decoration: none; }
 .note p { margin: 3px 0 0; font-size: 14px; line-height: 22px; color: rgba(255, 255, 255, .88); white-space: pre-line; overflow-wrap: anywhere; }
 .note a { color: #fff; text-decoration: underline; text-decoration-color: rgba(255, 255, 255, .3); text-underline-offset: 3px; }
 .note a:hover { text-decoration-color: var(--pink); }
+
+/* A message about just this part, under its row. */
+.smsg { margin-top: 10px; padding: 9px 12px; border-radius: 8px; background: #161618; font-size: 13px; line-height: 1.5; color: rgba(255, 255, 255, .85); white-space: pre-line; overflow-wrap: anywhere; }
+.smsg .tl { display: block; font-size: 11.5px; color: var(--pink); }
+.smsg.issue .tl { color: var(--warn); }
+.smsg.down .tl { color: var(--bad); }
+.smsg a { color: #fff; text-decoration: underline; text-decoration-color: rgba(255, 255, 255, .3); text-underline-offset: 3px; }
 
 .rows > * + * { border-top: 1px solid rgba(255, 255, 255, .06); }
 .svc { padding: 14px 0 12px; }

@@ -1,7 +1,9 @@
-// The page's live part: draws the status from /api/status, asks again every
-// 5 minutes (the checks run that often; every request counts against the free
-// daily Worker requests the server shares), and only touches the parts that
-// changed. A refresh button asks at once, then waits longer each time
+// The page's live part: draws the status from /api/status and stays connected
+// to /api/live (a WebSocket), which sends each new status at once: after every
+// check and when a message is posted, changed or taken down. Without the
+// socket it asks again every 5 minutes (every request counts against the free
+// daily Worker requests the server shares). Only the parts that changed are
+// touched. A refresh button asks at once, then waits longer each time
 // (15 s, 30 s, 60 s ... up to 5 min); failed requests back off the same way. Bars show their details on hover, or on tap on a phone.
 (() => {
   const OVERALL = { ok: "Everything works", partial: "Some parts have problems", major: "Glyph is down right now", unknown: "First check is running" };
@@ -30,6 +32,7 @@
 
   let data = JSON.parse(document.getElementById("data").textContent);
   let fetchedAt = Date.now(), failed = false, fails = 0, slots = {};
+  let ws = null, liveOn = false, wsTries = 0, wsPing = 0;
   // Refresh cooldown, kept across reloads: { n: presses in a row, last, until }.
   let cool = { n: 0, last: 0, until: 0 };
   try { cool = { ...cool, ...JSON.parse(localStorage.getItem(COOL_KEY) || "{}") }; } catch {}
@@ -56,13 +59,15 @@
     }
     for (const id in out) for (const b of out[id]) {
       b.state = !b.runs ? "none" : b.down ? "down" : b.slow ? "slow" : "up";
-      b.incident = incidentIn(st.incidents || [], b.from, Math.min(b.to, now));
+      b.incident = incidentIn(st.incidents || [], b.from, Math.min(b.to, now), id);
     }
     return out;
   }
-  // The owner's message that was up during [from, to), as it read then.
-  function incidentIn(list, from, to) {
+  // The owner's message about this part (or all of Glyph) that was up during
+  // [from, to), as it read then.
+  function incidentIn(list, from, to, id) {
     for (const i of list) {
+      if (i.services && i.services.length && !i.services.includes(id)) continue;
       const s = Date.parse(i.start), e = i.end ? Date.parse(i.end) : Date.now();
       if (s >= to || e <= from) continue;
       let u = i.updates[0];
@@ -75,17 +80,26 @@
   function overallHtml(st) {
     return `<div class="overall ${st.overall}"><i class="dot"></i><span>${OVERALL[st.overall] || st.overall}</span></div>`;
   }
+  // Every open message; each says which parts it is about (none = all of Glyph).
   function msgHtml(st) {
-    const m = st.message;
-    if (!m) return "";
-    return `<div class="note ${esc(m.level)}">${m.level === "info" ? IC_INFO : IC_ALERT}<div><div class="nt">${esc(LEVEL[m.level] || "Note")}${m.since ? ` · ${time(m.since)}` : ""}${m.updated && m.updated !== m.since ? ` · changed ${time(m.updated)}` : ""}</div><p>${linkify(m.text)}</p></div></div>`;
+    const list = st.messages || (st.message ? [st.message] : []);
+    return list.map((m) => {
+      const names = m.service_names && m.service_names.length ? ` · ${esc(m.service_names.join(", "))}` : "";
+      return `<div class="note ${esc(m.level)}">${m.level === "info" ? IC_INFO : IC_ALERT}<div><div class="nt">${esc(LEVEL[m.level] || "Note")}${names}${m.since ? ` · ${time(m.since)}` : ""}${m.updated && m.updated !== m.since ? ` · changed ${time(m.updated)}` : ""}</div><p>${linkify(m.text)}</p></div></div>`;
+    }).join("");
   }
   function svcHtml(s, bars) {
-    const since = s.since && s.state !== "up" ? ` since ${time(s.since)}` : "";
-    const note = s.note && s.state !== "up" ? `<span class="why">${esc(s.note)}</span>` : "";
+    const shown = s.shown_state || s.state;
+    // A message can make a part look worse than its check; then the chip
+    // names the message and the check is shown next to it.
+    const byMsg = s.message && shown !== s.state;
+    const label = byMsg ? LEVEL[s.message.level] || STATE[shown] : STATE[shown] || shown;
+    const since = byMsg ? (s.message.since ? ` since ${time(s.message.since)}` : "") : s.since && s.state !== "up" ? ` since ${time(s.since)}` : "";
+    const note = byMsg ? `<span class="why">check: ${esc((STATE[s.state] || s.state).toLowerCase())}</span>` : s.note && s.state !== "up" ? `<span class="why">${esc(s.note)}</span>` : "";
+    const own = s.message && !s.message.for_all ? `<div class="smsg ${esc(s.message.level)}"><span class="tl">${esc(LEVEL[s.message.level] || "Note")}</span>${linkify(s.message.text)}</div>` : "";
     const up = s.uptime_24h == null ? "" : `<span class="mono">${s.uptime_24h}%</span> in 24 h`;
     const b = bars.map((x, i) => `<i class="b ${x.state}${x.incident ? " inc" : ""}" data-i="${i}"></i>`).join("");
-    return `<div class="srow"><div class="l"><span class="lab">${esc(s.name)}</span><span class="st">${esc(s.description)}</span></div><div class="c">${note}<span class="chip ${s.state}"><i class="dot"></i>${STATE[s.state] || s.state}${since}</span></div></div>
+    return `<div class="srow"><div class="l"><span class="lab">${esc(s.name)}</span><span class="st">${esc(s.description)}</span></div><div class="c">${note}<span class="chip ${shown}"><i class="dot"></i>${label}${since}</span></div></div>${own}
 <div class="bars" data-id="${esc(s.id)}" role="img" aria-label="${esc(s.name)}: last 24 hours">${b}</div>
 <div class="axis"><span>24 h ago</span><span>${up}</span><span>Now</span></div>`;
   }
@@ -122,7 +136,8 @@
   function tick() {
     const s = Math.round((Date.now() - fetchedAt) / 1000);
     const u = $("upd");
-    u.textContent = `Updated ${s < 2 ? "just now" : s < 120 ? s + " s ago" : Math.round(s / 60) + " min ago"}${failed ? ", can't reach the page, trying again" : ""}`;
+    const ago2 = s < 2 ? "just now" : s < 120 ? s + " s ago" : Math.round(s / 60) + " min ago";
+    u.textContent = liveOn ? `Live, new results come in by themselves. Updated ${ago2}.` : `Updated ${ago2}${failed ? ", can't reach the page, trying again" : ""}`;
     u.classList.toggle("stale", failed);
     const rf = $("rf"), left = Math.ceil((cool.until - Date.now()) / 1000);
     rf.disabled = left > 0;
@@ -145,14 +160,59 @@
       fails++;
     }
     tick();
-    // Next ask: in 5 min, or later and later while it keeps failing.
-    timer = setTimeout(() => { if (!document.hidden) poll(); }, failed ? Math.min(POLL * 2 ** (fails - 1), POLL_MAX) : POLL);
+    // Next ask (only without the live socket): in 5 min, or later and later
+    // while it keeps failing.
+    if (!liveOn) timer = setTimeout(() => { if (!document.hidden) poll(); }, failed ? Math.min(POLL * 2 ** (fails - 1), POLL_MAX) : POLL);
   }
   timer = setTimeout(poll, POLL);
   // Back on the tab after a while (a hidden tab skips its asks).
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && Date.now() - fetchedAt > POLL) poll();
+    if (document.hidden) return;
+    if (!liveOn && Date.now() - fetchedAt > POLL) poll();
+    if (!ws) connect();
   });
+
+  // The live socket. Sends "ping" now and then (answered without waking the
+  // Worker) so nothing in between closes it; reconnects later and later.
+  function connect() {
+    if (ws || !("WebSocket" in window)) return;
+    try { ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/live`); } catch { ws = null; return; }
+    ws.onopen = () => {
+      const missed = wsTries > 0 || Date.now() - fetchedAt > 60000;
+      liveOn = true;
+      wsTries = 0;
+      clearTimeout(timer);
+      clearInterval(wsPing);
+      wsPing = setInterval(() => { try { if (ws) ws.send("ping"); } catch {} }, 50000);
+      if (missed) poll();
+      tick();
+    };
+    ws.onmessage = (e) => {
+      if (e.data === "pong") return;
+      let m;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (m && m.t === "status" && m.data) {
+        data = m.data;
+        fetchedAt = Date.now();
+        failed = false;
+        fails = 0;
+        render();
+        tick();
+      }
+    };
+    ws.onclose = () => {
+      clearInterval(wsPing);
+      const was = liveOn;
+      ws = null;
+      liveOn = false;
+      wsTries++;
+      if (was) { clearTimeout(timer); timer = setTimeout(poll, POLL); }
+      tick();
+      // A hidden tab stops trying after a few times; coming back tries again.
+      if (!document.hidden || wsTries < 3) setTimeout(connect, Math.min(3000 * 2 ** (wsTries - 1), 5 * 60 * 1000));
+    };
+  }
+  connect();
   $("rf").addEventListener("click", () => {
     const now = Date.now();
     if (now < cool.until) return;

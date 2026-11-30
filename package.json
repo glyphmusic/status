@@ -6,6 +6,7 @@
   "scripts": {
     "deploy": "npx wrangler deploy",
     "say": "node scripts/say.mjs",
-    "clear": "node scripts/clear.mjs"
+    "clear": "node scripts/clear.mjs",
+    "list": "node scripts/list.mjs"
   }
 }
