@@ -135,6 +135,10 @@ footer.foot a:hover { color: #fff; }
 
 .upd { color: rgba(255, 255, 255, .4); }
 .upd.stale { color: var(--warn); }
+/* Refresh: a small text button (site .tbtn), waits longer after each press. */
+.rf { margin-left: 2px; padding: 2px 8px; border: 0; border-radius: 6px; background: rgba(255, 255, 255, .07); font: inherit; font-size: 12.5px; color: rgba(255, 255, 255, .85); cursor: pointer; transition: background-color .12s, color .12s; }
+.rf:hover:not(:disabled) { background: rgba(255, 255, 255, .12); color: #fff; }
+.rf:disabled { background: none; color: rgba(255, 255, 255, .4); cursor: default; }
 
 /* Bars: hover (or tap) one for its half hour. A pink line under a bar means
    the owner's message was up then. */

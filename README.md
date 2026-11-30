@@ -51,8 +51,10 @@ the message that was up then.
 
 ## Addresses
 
-- `GET /` the page. It asks `/api/status` every 20 seconds (and at once when
-  the tab comes back) and only redraws what changed. Hover or tap a bar for
+- `GET /` the page. It asks `/api/status` every 5 minutes (and when the tab
+  comes back after that long) and only redraws what changed. The refresh
+  button asks at once, then waits longer after each press (15 s, 30 s, 60 s
+  ... up to 5 min, kept across reloads); failed requests back off the same way. Hover or tap a bar for
   its half hour: time, state, answer time and the message of that time.
 - `GET /api/status` the same as JSON, for the app later:
   - `overall`: `ok`, `partial`, `major` or `unknown`
@@ -68,6 +70,15 @@ the message that was up then.
 
   One answer is shared for 15 seconds per Cloudflare location, so many
   readers cost few KV reads.
+
+## Free plan limits
+
+All Workers of the account share **100,000 requests a day** (reset 00:00 UTC);
+past that they answer with an error until the reset, the server too. So
+readers ask rarely: the page every 5 minutes, the app (Settings > Status and
+the mark next to the profile picture) at start and every 30 minutes, and every
+refresh button waits longer after each press. KV allows 100,000 reads and
+1,000 writes a day; the cron writes about 290 times.
 
 ## Change and deploy
 

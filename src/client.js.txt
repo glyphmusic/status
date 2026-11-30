@@ -1,11 +1,15 @@
 // The page's live part: draws the status from /api/status, asks again every
-// 20 s (and at once when the tab comes back), and only touches the parts that
-// changed. Bars show their details on hover, or on tap on a phone.
+// 5 minutes (the checks run that often; every request counts against the free
+// daily Worker requests the server shares), and only touches the parts that
+// changed. A refresh button asks at once, then waits longer each time
+// (15 s, 30 s, 60 s ... up to 5 min); failed requests back off the same way. Bars show their details on hover, or on tap on a phone.
 (() => {
   const OVERALL = { ok: "Everything works", partial: "Some parts have problems", major: "Glyph is down right now", unknown: "First check is running" };
   const STATE = { up: "Works", slow: "Slow", down: "Down", unknown: "Not checked yet", none: "No checks" };
   const LEVEL = { info: "Note", issue: "Problem", down: "Outage" };
-  const SLOT = 30 * 60 * 1000, SLOTS = 48, POLL = 20000;
+  const SLOT = 30 * 60 * 1000, SLOTS = 48;
+  const POLL = 5 * 60 * 1000, POLL_MAX = 60 * 60 * 1000;
+  const COOL = 15000, COOL_MAX = 5 * 60 * 1000, COOL_RESET = 10 * 60 * 1000, COOL_KEY = "glyph-status-refresh";
   const IC_ALERT = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><path d="M12 16.5h.01"/></svg>';
   const IC_INFO = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><path d="M12 7.5h.01"/></svg>';
 
@@ -18,14 +22,17 @@
   const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
 
   const live = document.getElementById("live");
-  live.innerHTML = '<div id="overall"></div><div id="msg"></div><p class="subt" id="meta">Checks run every 5 minutes. <span id="lc"></span> <span id="upd" class="upd"></span></p><div class="sl">Parts of Glyph</div><div class="rows" id="rows"></div>';
+  live.innerHTML = '<div id="overall"></div><div id="msg"></div><p class="subt" id="meta">Checks run every 5 minutes. <span id="lc"></span> <span id="upd" class="upd"></span> <button type="button" id="rf" class="rf"></button></p><div class="sl">Parts of Glyph</div><div class="rows" id="rows"></div>';
   const $ = (id) => document.getElementById(id);
   const tip = document.createElement("div");
   tip.className = "tip"; tip.id = "tip"; tip.setAttribute("role", "tooltip"); tip.hidden = true;
   document.body.appendChild(tip);
 
   let data = JSON.parse(document.getElementById("data").textContent);
-  let fetchedAt = Date.now(), failed = false, slots = {};
+  let fetchedAt = Date.now(), failed = false, fails = 0, slots = {};
+  // Refresh cooldown, kept across reloads: { n: presses in a row, last, until }.
+  let cool = { n: 0, last: 0, until: 0 };
+  try { cool = { ...cool, ...JSON.parse(localStorage.getItem(COOL_KEY) || "{}") }; } catch {}
   const drawn = new Map();
 
   // The 48 half-hour bars of each part, on the clock (the last one is now).
@@ -117,27 +124,42 @@
     const u = $("upd");
     u.textContent = `Updated ${s < 2 ? "just now" : s < 120 ? s + " s ago" : Math.round(s / 60) + " min ago"}${failed ? ", can't reach the page, trying again" : ""}`;
     u.classList.toggle("stale", failed);
+    const rf = $("rf"), left = Math.ceil((cool.until - Date.now()) / 1000);
+    rf.disabled = left > 0;
+    rf.textContent = left > 0 ? `Refresh again in ${left < 60 ? left + " s" : Math.ceil(left / 60) + " min"}` : "Refresh";
   }
 
+  let timer = 0;
   async function poll() {
+    clearTimeout(timer);
     try {
       const r = await fetch("/api/status", { cache: "no-store" });
       if (!r.ok) throw new Error(r.status);
       data = await r.json();
       fetchedAt = Date.now();
       failed = false;
+      fails = 0;
       render();
     } catch {
       failed = true;
+      fails++;
     }
     tick();
+    // Next ask: in 5 min, or later and later while it keeps failing.
+    timer = setTimeout(() => { if (!document.hidden) poll(); }, failed ? Math.min(POLL * 2 ** (fails - 1), POLL_MAX) : POLL);
   }
-  let timer = setInterval(() => { if (!document.hidden) poll(); }, POLL);
+  timer = setTimeout(poll, POLL);
+  // Back on the tab after a while (a hidden tab skips its asks).
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) return;
-    clearInterval(timer);
-    timer = setInterval(() => { if (!document.hidden) poll(); }, POLL);
-    if (Date.now() - fetchedAt > 5000) poll();
+    if (!document.hidden && Date.now() - fetchedAt > POLL) poll();
+  });
+  $("rf").addEventListener("click", () => {
+    const now = Date.now();
+    if (now < cool.until) return;
+    const n = now - cool.last > COOL_RESET ? 0 : cool.n + 1;
+    cool = { n, last: now, until: now + Math.min(COOL * 2 ** n, COOL_MAX) };
+    try { localStorage.setItem(COOL_KEY, JSON.stringify(cool)); } catch {}
+    poll();
   });
   setInterval(tick, 1000);
   setInterval(times, 15000);

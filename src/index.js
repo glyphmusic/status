@@ -12,8 +12,11 @@ import ico from "./glyph.ico";
 const HISTORY = 288; // 24 h of 5-minute runs
 const RANK = { up: 0, slow: 1, down: 2 };
 const CODE = { up: "u", slow: "s", down: "d" };
-// The page asks every 20 s; one answer per Cloudflare location is shared for
-// 15 s, so many readers cost few KV reads (the free plan allows 100k a day).
+// The page asks every 5 min (and on its refresh button, which waits longer
+// after each press); the app at start and every 30 min. One answer per
+// Cloudflare location is shared for 15 s, so many readers cost few KV reads.
+// Every request still counts against the account's 100k free Worker requests
+// a day, which the server shares.
 const SHARE_S = 15;
 // KV keeps a read at the edge this long (30 s is the shortest it allows), so
 // say/clear show up within about a minute.
