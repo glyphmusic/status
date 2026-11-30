@@ -1,8 +1,11 @@
 // The HTML page. Look copied from the site's reading pages
 // (glyph-server/crates/glyph-server-core/src/site/panel.css + glow.js): the
 // app's Settings window on the glow background, flat, Inter, one pink accent.
+// client.js.txt draws the live part from the embedded JSON and keeps it fresh;
+// without JavaScript a plain list is shown instead.
 
 import GLOW_JS from "./glow.js.txt";
+import CLIENT_JS from "./client.js.txt";
 
 const OVERALL = {
   ok: "Everything works",
@@ -11,56 +14,18 @@ const OVERALL = {
   unknown: "First check is running",
 };
 const STATE = { up: "Works", slow: "Slow", down: "Down", unknown: "Not checked yet" };
-const LEVEL = { info: "Note", issue: "Problem", down: "Outage" };
-const BUCKETS = 48; // 24 h in 30-minute bars
-const PER_BUCKET = 6; // 5-minute checks per bar
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-// Escaped text with https links made clickable.
-const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)]/g, (u) => `<a href="${u}" rel="noopener">${u}</a>`);
-const time = (iso, cls = "ago") => (iso ? `<time class="${cls}" datetime="${esc(iso)}">${esc(iso.slice(0, 16).replace("T", " "))} UTC</time>` : "");
 
-const IC_ALERT = `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><path d="M12 16.5h.01"/></svg>`;
-const IC_INFO = `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><path d="M12 7.5h.01"/></svg>`;
-
-function bars(history) {
-  const codes = history.split("");
-  const out = [];
-  for (let b = BUCKETS - 1; b >= 0; b--) {
-    const end = codes.length - b * PER_BUCKET;
-    const slice = codes.slice(Math.max(0, end - PER_BUCKET), Math.max(0, end)).filter((c) => c !== "-");
-    const s = !slice.length ? "none" : slice.includes("d") ? "down" : slice.includes("s") ? "slow" : "up";
-    out.push(`<i class="b ${s}"></i>`);
-  }
-  return `<div class="bars" aria-hidden="true">${out.join("")}</div>`;
-}
-
-function service(s) {
-  const since = s.since && s.state !== "up" ? ` since ${time(s.since)}` : "";
-  const note = s.note && s.state !== "up" ? `<span class="why">${esc(s.note)}</span>` : "";
-  const up = s.uptime_24h == null ? "" : `<span class="mono">${s.uptime_24h}%</span> in 24 h`;
-  return `<div class="svc">
-  <div class="srow">
-    <div class="l"><span class="lab">${esc(s.name)}</span><span class="st">${esc(s.description)}</span></div>
-    <div class="c">${note}<span class="chip ${s.state}"><i class="dot"></i>${STATE[s.state] || s.state}${since}</span></div>
-  </div>
-  ${bars(s.history_24h || "")}
-  <div class="axis"><span>24 h ago</span><span>${up}</span><span>Now</span></div>
-</div>`;
-}
-
-export function renderLive(st) {
-  const msg = st.message
-    ? `<div class="note ${esc(st.message.level)}">${st.message.level === "info" ? IC_INFO : IC_ALERT}<div><div class="nt">${esc(LEVEL[st.message.level] || "Note")}${st.message.since ? ` · ${time(st.message.since)}` : ""}</div><p>${linkify(st.message.text)}</p></div></div>`
-    : "";
-  return `<div class="overall ${st.overall}"><i class="dot"></i><span>${OVERALL[st.overall]}</span></div>
-${msg}
-<p class="subt">Checked by itself every 5 minutes.${st.checked_at ? ` Last check ${time(st.checked_at)}.` : ""}</p>
-<div class="sl">Parts of Glyph</div>
-<div class="rows">${st.services.map(service).join("")}</div>`;
+// For browsers without JavaScript: the same facts as plain text.
+function plain(st) {
+  const msg = st.message ? `<div class="note ${esc(st.message.level)}"><div><p>${esc(st.message.text)}</p></div></div>` : "";
+  const rows = st.services.map((s) => `<div class="svc"><div class="srow"><div class="l"><span class="lab">${esc(s.name)}</span><span class="st">${esc(s.description)}</span></div><div class="c"><span class="chip ${s.state}"><i class="dot"></i>${STATE[s.state] || s.state}</span></div></div></div>`).join("");
+  return `<div class="overall ${st.overall}"><i class="dot"></i><span>${OVERALL[st.overall]}</span></div>${msg}<div class="sl">Parts of Glyph</div><div class="rows">${rows}</div>`;
 }
 
 export function renderPage(st) {
+  const json = JSON.stringify(st).replace(/</g, "\u003c");
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -82,38 +47,18 @@ export function renderPage(st) {
 <div class="win">
 <main class="content">
   <h1 class="title">Glyph status</h1>
-  <div id="live">${renderLive(st)}</div>
+  <div id="live"><noscript>${plain(st)}</noscript></div>
   <footer class="foot">
     <span>This page runs apart from the rest of Glyph, so it stays up when the rest is down.</span>
     <span><a href="/api/status">JSON</a> · <a href="https://glyph.my/">glyph.my</a></span>
   </footer>
 </main>
 </div>
+<script type="application/json" id="data">${json}</script>
 <script>
 ${GLOW_JS}
-(() => {
-  const glow = glyphGlow(document.getElementById("glow"), document.getElementById("ascii"), 44);
-  glow.palette(0x6a2a5e, 0xd291c4, 0xf3d6ec);
-  // Times in the reader's own words: "3 min ago", or the local date.
-  const rel = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
-  function times() {
-    for (const el of document.querySelectorAll("time")) {
-      const d = new Date(el.getAttribute("datetime")), s = (Date.now() - d) / 1000;
-      el.title = d.toLocaleString();
-      el.textContent = s < 50 ? "just now" : s < 3600 ? rel.format(-Math.round(s / 60), "minute") : s < 86400 ? rel.format(-Math.round(s / 3600), "hour") : d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
-    }
-  }
-  times();
-  // New results every minute without reloading the page.
-  const live = document.getElementById("live");
-  setInterval(async () => {
-    if (document.hidden) return;
-    try {
-      const r = await fetch("/?live", { cache: "no-store" });
-      if (r.ok) { live.innerHTML = await r.text(); times(); }
-    } catch {}
-  }, 60000);
-})();
+glyphGlow(document.getElementById("glow"), document.getElementById("ascii"), 44).palette(0x6a2a5e, 0xd291c4, 0xf3d6ec);
+${CLIENT_JS}
 </script>
 </body>
 </html>`;
@@ -187,6 +132,32 @@ a { color: inherit; text-decoration: none; }
 footer.foot { margin: 28px 0 0; padding: 16px 0 0; border-top: 1px solid rgba(255, 255, 255, .06); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; font-size: 12px; color: rgba(255, 255, 255, .45); }
 footer.foot a { color: rgba(255, 255, 255, .55); transition: color .12s; }
 footer.foot a:hover { color: #fff; }
+
+.upd { color: rgba(255, 255, 255, .4); }
+.upd.stale { color: var(--warn); }
+
+/* Bars: hover (or tap) one for its half hour. A pink line under a bar means
+   the owner's message was up then. */
+.bars { cursor: default; padding-bottom: 4px; touch-action: manipulation; }
+.b { position: relative; transition: filter .12s ease-out; }
+.b.on { filter: brightness(1.45); }
+.b.none.on { background: rgba(255, 255, 255, .18); filter: none; }
+.b.inc::after { content: ""; position: absolute; left: 0; right: 0; bottom: -4px; height: 2px; border-radius: 1px; background: var(--pink); }
+
+/* Tooltip: solid card like the app's menus, no border or shadow. */
+.tip { position: fixed; z-index: 20; max-width: 260px; padding: 9px 11px; border-radius: 8px; background: #26262b; font-size: 12.5px; line-height: 1.45; color: rgba(255, 255, 255, .85); pointer-events: none; }
+.tip .tt { color: #fff; font-weight: 500; }
+.tip .ts { display: flex; align-items: center; gap: 7px; margin-top: 4px; }
+.tip .ts .why { margin-left: 2px; }
+.tip .td { margin-top: 2px; color: rgba(255, 255, 255, .6); }
+.tip .td .mono { color: rgba(255, 255, 255, .85); font-size: 12px; }
+.tip .dot.up { background: var(--ok); }
+.tip .dot.slow { background: var(--warn); }
+.tip .dot.down { background: var(--bad); }
+.tip .ti { margin-top: 7px; padding-top: 7px; border-top: 1px solid rgba(255, 255, 255, .08); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+.tip .tl { display: block; font-size: 11.5px; color: var(--pink); }
+.tip .ti.issue .tl { color: var(--warn); }
+.tip .ti.down .tl { color: var(--bad); }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 @media (max-width: 860px) {

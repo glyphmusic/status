@@ -1,0 +1,207 @@
+// The page's live part: draws the status from /api/status, asks again every
+// 20 s (and at once when the tab comes back), and only touches the parts that
+// changed. Bars show their details on hover, or on tap on a phone.
+(() => {
+  const OVERALL = { ok: "Everything works", partial: "Some parts have problems", major: "Glyph is down right now", unknown: "First check is running" };
+  const STATE = { up: "Works", slow: "Slow", down: "Down", unknown: "Not checked yet", none: "No checks" };
+  const LEVEL = { info: "Note", issue: "Problem", down: "Outage" };
+  const SLOT = 30 * 60 * 1000, SLOTS = 48, POLL = 20000;
+  const IC_ALERT = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><path d="M12 16.5h.01"/></svg>';
+  const IC_INFO = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><path d="M12 7.5h.01"/></svg>';
+
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)]/g, (u) => `<a href="${u}" rel="noopener">${u}</a>`);
+  const time = (iso) => (iso ? `<time datetime="${esc(iso)}"></time>` : "");
+  const rel = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+  const ago = (ms) => { const s = (Date.now() - ms) / 1000; return s < 50 ? "just now" : s < 3600 ? rel.format(-Math.round(s / 60), "minute") : s < 86400 ? rel.format(-Math.round(s / 3600), "hour") : new Date(ms).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }); };
+  const hm = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
+
+  const live = document.getElementById("live");
+  live.innerHTML = '<div id="overall"></div><div id="msg"></div><p class="subt" id="meta">Checks run every 5 minutes. <span id="lc"></span> <span id="upd" class="upd"></span></p><div class="sl">Parts of Glyph</div><div class="rows" id="rows"></div>';
+  const $ = (id) => document.getElementById(id);
+  const tip = document.createElement("div");
+  tip.className = "tip"; tip.id = "tip"; tip.setAttribute("role", "tooltip"); tip.hidden = true;
+  document.body.appendChild(tip);
+
+  let data = JSON.parse(document.getElementById("data").textContent);
+  let fetchedAt = Date.now(), failed = false, slots = {};
+  const drawn = new Map();
+
+  // The 48 half-hour bars of each part, on the clock (the last one is now).
+  function buildSlots(st) {
+    const now = Date.now(), first = Math.floor(now / SLOT) * SLOT - (SLOTS - 1) * SLOT;
+    const out = {};
+    for (const svc of st.services) out[svc.id] = Array.from({ length: SLOTS }, (_, i) => ({ from: first + i * SLOT, to: first + (i + 1) * SLOT, runs: 0, slow: 0, down: 0, ms: [], note: "", state: "none", incident: null }));
+    for (const c of st.checks || []) {
+      const i = Math.floor((Date.parse(c.t) - first) / SLOT);
+      if (i < 0 || i >= SLOTS) continue;
+      for (const svc of st.services) {
+        const code = c.s[svc.id];
+        if (!code || code === "-") continue;
+        const b = out[svc.id][i];
+        b.runs++;
+        if (code === "d") b.down++;
+        if (code === "s") b.slow++;
+        if (c.m && c.m[svc.id] != null) b.ms.push(c.m[svc.id]);
+        if (c.n && c.n[svc.id]) b.note = c.n[svc.id];
+      }
+    }
+    for (const id in out) for (const b of out[id]) {
+      b.state = !b.runs ? "none" : b.down ? "down" : b.slow ? "slow" : "up";
+      b.incident = incidentIn(st.incidents || [], b.from, Math.min(b.to, now));
+    }
+    return out;
+  }
+  // The owner's message that was up during [from, to), as it read then.
+  function incidentIn(list, from, to) {
+    for (const i of list) {
+      const s = Date.parse(i.start), e = i.end ? Date.parse(i.end) : Date.now();
+      if (s >= to || e <= from) continue;
+      let u = i.updates[0];
+      for (const x of i.updates) if (Date.parse(x.t) < to) u = x;
+      return { level: u.level || "info", text: u.text, start: s, end: i.end ? e : null };
+    }
+    return null;
+  }
+
+  function overallHtml(st) {
+    return `<div class="overall ${st.overall}"><i class="dot"></i><span>${OVERALL[st.overall] || st.overall}</span></div>`;
+  }
+  function msgHtml(st) {
+    const m = st.message;
+    if (!m) return "";
+    return `<div class="note ${esc(m.level)}">${m.level === "info" ? IC_INFO : IC_ALERT}<div><div class="nt">${esc(LEVEL[m.level] || "Note")}${m.since ? ` · ${time(m.since)}` : ""}${m.updated && m.updated !== m.since ? ` · changed ${time(m.updated)}` : ""}</div><p>${linkify(m.text)}</p></div></div>`;
+  }
+  function svcHtml(s, bars) {
+    const since = s.since && s.state !== "up" ? ` since ${time(s.since)}` : "";
+    const note = s.note && s.state !== "up" ? `<span class="why">${esc(s.note)}</span>` : "";
+    const up = s.uptime_24h == null ? "" : `<span class="mono">${s.uptime_24h}%</span> in 24 h`;
+    const b = bars.map((x, i) => `<i class="b ${x.state}${x.incident ? " inc" : ""}" data-i="${i}"></i>`).join("");
+    return `<div class="srow"><div class="l"><span class="lab">${esc(s.name)}</span><span class="st">${esc(s.description)}</span></div><div class="c">${note}<span class="chip ${s.state}"><i class="dot"></i>${STATE[s.state] || s.state}${since}</span></div></div>
+<div class="bars" data-id="${esc(s.id)}" role="img" aria-label="${esc(s.name)}: last 24 hours">${b}</div>
+<div class="axis"><span>24 h ago</span><span>${up}</span><span>Now</span></div>`;
+  }
+
+  // Sets a part's HTML only when it changed, so nothing flickers.
+  function put(el, html) {
+    if (drawn.get(el.id) === html) return false;
+    drawn.set(el.id, html);
+    el.innerHTML = html;
+    return true;
+  }
+  function render() {
+    slots = buildSlots(data);
+    put($("overall"), overallHtml(data));
+    put($("msg"), msgHtml(data));
+    const rows = $("rows");
+    for (const s of data.services) {
+      let el = document.getElementById("svc-" + s.id);
+      if (!el) { el = document.createElement("div"); el.className = "svc"; el.id = "svc-" + s.id; rows.appendChild(el); }
+      put(el, svcHtml(s, slots[s.id] || []));
+    }
+    for (const el of [...rows.children]) if (!data.services.some((s) => "svc-" + s.id === el.id)) el.remove();
+    times();
+    if (open) showTip(open.id, open.i, true);
+  }
+  function times() {
+    for (const el of document.querySelectorAll("#live time")) {
+      const ms = Date.parse(el.getAttribute("datetime"));
+      el.title = new Date(ms).toLocaleString();
+      el.textContent = ago(ms);
+    }
+    $("lc").textContent = data.checked_at ? `Last check ${ago(Date.parse(data.checked_at))}.` : "";
+  }
+  function tick() {
+    const s = Math.round((Date.now() - fetchedAt) / 1000);
+    const u = $("upd");
+    u.textContent = `Updated ${s < 2 ? "just now" : s < 120 ? s + " s ago" : Math.round(s / 60) + " min ago"}${failed ? ", can't reach the page, trying again" : ""}`;
+    u.classList.toggle("stale", failed);
+  }
+
+  async function poll() {
+    try {
+      const r = await fetch("/api/status", { cache: "no-store" });
+      if (!r.ok) throw new Error(r.status);
+      data = await r.json();
+      fetchedAt = Date.now();
+      failed = false;
+      render();
+    } catch {
+      failed = true;
+    }
+    tick();
+  }
+  let timer = setInterval(() => { if (!document.hidden) poll(); }, POLL);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    clearInterval(timer);
+    timer = setInterval(() => { if (!document.hidden) poll(); }, POLL);
+    if (Date.now() - fetchedAt > 5000) poll();
+  });
+  setInterval(tick, 1000);
+  setInterval(times, 15000);
+
+  // Tooltips. The whole strip is the target, so thin bars are easy to hit.
+  let open = null; // { id, i, pinned }
+  function tipHtml(id, i) {
+    const b = slots[id] && slots[id][i];
+    if (!b) return "";
+    const now = Date.now(), cur = b.to > now;
+    const range = `${sameDay(b.from, now) ? "" : new Date(b.from).toLocaleDateString([], { month: "short", day: "numeric" }) + ", "}${hm(b.from)} to ${cur ? "now" : hm(b.to)}`;
+    const lines = [`<div class="tt">${esc(range)}</div>`, `<div class="ts"><i class="dot ${b.state}"></i>${STATE[b.state]}${b.note && b.state !== "up" ? ` <span class="why">${esc(b.note)}</span>` : ""}</div>`];
+    if (b.runs) {
+      const bad = b.down ? `${b.down} of ${b.runs} checks down` : b.slow ? `${b.slow} of ${b.runs} checks slow` : `${b.runs === 1 ? "1 check" : `All ${b.runs} checks`} fine`;
+      lines.push(`<div class="td">${bad}</div>`);
+    }
+    if (b.ms.length) lines.push(`<div class="td">Answer in <span class="mono">${Math.round(b.ms.reduce((a, x) => a + x, 0) / b.ms.length)} ms</span></div>`);
+    if (b.incident) lines.push(`<div class="ti ${esc(b.incident.level)}"><span class="tl">${esc(LEVEL[b.incident.level] || "Note")}</span>${esc(b.incident.text)}</div>`);
+    return lines.join("");
+  }
+  function showTip(id, i, keep) {
+    const strip = document.querySelector(`.bars[data-id="${CSS.escape(id)}"]`);
+    const bar = strip && strip.children[i];
+    if (!bar) return hideTip();
+    for (const el of document.querySelectorAll(".b.on")) if (el !== bar) el.classList.remove("on");
+    bar.classList.add("on");
+    open = { id, i, pinned: keep ? open && open.pinned : false };
+    tip.innerHTML = tipHtml(id, i);
+    tip.hidden = false;
+    const r = bar.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+    const x = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2));
+    const y = r.top - h - 8 >= 8 ? r.top - h - 8 : r.bottom + 8;
+    tip.style.left = x + "px";
+    tip.style.top = y + "px";
+  }
+  function hideTip() {
+    open = null;
+    tip.hidden = true;
+    for (const el of document.querySelectorAll(".b.on")) el.classList.remove("on");
+  }
+  const at = (strip, e) => {
+    const r = strip.getBoundingClientRect();
+    return Math.max(0, Math.min(strip.children.length - 1, Math.floor(((e.clientX - r.left) / r.width) * strip.children.length)));
+  };
+  live.addEventListener("pointermove", (e) => {
+    if (e.pointerType !== "mouse") return;
+    const strip = e.target.closest(".bars");
+    if (strip) showTip(strip.dataset.id, at(strip, e));
+    else if (open && !open.pinned) hideTip();
+  });
+  live.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse" && open && !open.pinned) hideTip(); });
+  // Tap (or click) shows it until the next tap somewhere else.
+  document.addEventListener("click", (e) => {
+    const strip = e.target.closest && e.target.closest(".bars");
+    if (!strip) { if (open && !e.target.closest(".tip")) hideTip(); return; }
+    const i = at(strip, e);
+    if (open && open.pinned && open.id === strip.dataset.id && open.i === i && e.pointerType !== "mouse") return hideTip();
+    showTip(strip.dataset.id, i);
+    open.pinned = true;
+  });
+  addEventListener("scroll", () => { if (open) showTip(open.id, open.i, true); }, { passive: true, capture: true });
+  addEventListener("resize", () => { if (open) showTip(open.id, open.i, true); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideTip(); });
+
+  render();
+  tick();
+})();

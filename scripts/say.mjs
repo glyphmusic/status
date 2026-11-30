@@ -1,16 +1,13 @@
-// Shows a message on status.glyph.my (and in /api/status).
+// Shows a message on status.glyph.my (and in /api/status). It is kept as an
+// incident: the first say starts one, the next says update it, clear ends it.
 //   node scripts/say.mjs "Text"                 problem (yellow)
 //   node scripts/say.mjs --info "Text"          note (pink)
 //   node scripts/say.mjs --down "Text"          outage (red)
-import { writeFileSync, rmSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { wrangler } from "./kv.mjs";
+import { loadIncidents, saveIncidents } from "./kv.mjs";
 
-const args = process.argv.slice(2);
 let level = "issue";
 const words = [];
-for (const a of args) {
+for (const a of process.argv.slice(2)) {
   if (a === "--info") level = "info";
   else if (a === "--issue") level = "issue";
   else if (a === "--down") level = "down";
@@ -22,13 +19,10 @@ if (!text) {
   process.exit(1);
 }
 
-// Through a file, so quotes and new lines in the text survive the shell.
-const dir = mkdtempSync(join(tmpdir(), "glyph-status-"));
-const file = join(dir, "message.json");
-writeFileSync(file, JSON.stringify({ text, level, since: new Date().toISOString() }));
-try {
-  wrangler(["put", "message", "--path", file]);
-} finally {
-  rmSync(dir, { recursive: true, force: true });
-}
-console.log(`Message is up (${level}). It shows on status.glyph.my within about a minute.`);
+const t = new Date().toISOString();
+const { list, legacy } = loadIncidents();
+const open = list.find((i) => !i.end);
+if (open) open.updates.push({ t, level, text });
+else list.unshift({ start: t, end: null, updates: [{ t, level, text }] });
+saveIncidents(list, legacy);
+console.log(`${open ? "Message changed" : "Message is up"} (${level}). It shows on status.glyph.my within about a minute.`);

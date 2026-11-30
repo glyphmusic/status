@@ -44,20 +44,37 @@ node scripts/clear.mjs
 It shows on the page within about a minute. Links in the text become
 clickable.
 
+Every message is kept as an incident (KV key `incidents`, 30 days): the
+first `say` starts one, another `say` while it is up changes its text, and
+`clear` ends it. The bars show them as a pink line, and their tooltip shows
+the message that was up then.
+
 ## Addresses
 
-- `GET /` the page (refreshes itself every minute)
+- `GET /` the page. It asks `/api/status` every 20 seconds (and at once when
+  the tab comes back) and only redraws what changed. Hover or tap a bar for
+  its half hour: time, state, answer time and the message of that time.
 - `GET /api/status` the same as JSON, for the app later:
-  `overall` (`ok`, `partial`, `major`, `unknown`), `checked_at`, `message`
-  (`text`, `level`, `since` or `null`) and `services` (each with `state`
-  `up` / `slow` / `down`, `note`, `since`, `uptime_24h` and `history_24h`,
-  one letter per check: `u` works, `s` slow, `d` down).
+  - `overall`: `ok`, `partial`, `major` or `unknown`
+  - `checked_at`: time of the last check
+  - `message`: the message that is up (`text`, `level`, `since`, `updated`) or `null`
+  - `services`: each with `state` (`up`, `slow`, `down`), `note`, `since`,
+    `uptime_24h` and `history_24h` (one letter per check: `u` works, `s`
+    slow, `d` down)
+  - `checks`: every check of the last 24 h (`t` time, `s` state letters,
+    `m` answer times in ms, `n` why a part was not fine)
+  - `incidents`: past and open messages, newest first (`start`, `end`,
+    `level`, `text`, `updates`)
+
+  One answer is shared for 15 seconds per Cloudflare location, so many
+  readers cost few KV reads.
 
 ## Change and deploy
 
-Code in `src/` (`checks.js` = what is checked, `page.js` = the look, copied
-from the site's `panel.css` and `glow.js` in glyph-server; `glow.js.txt` is that
-script, inlined as text).
+Code in `src/`: `checks.js` = what is checked, `index.js` = cron, KV and
+the JSON, `page.js` = the page and its look (copied from the site's
+`panel.css` and `glow.js` in glyph-server; `glow.js.txt` is that script),
+`client.js.txt` = the live part in the browser (bars, tooltips, updates).
 
 ```powershell
 npx wrangler deploy
