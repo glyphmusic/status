@@ -13,6 +13,7 @@ Every 5 minutes (cron trigger):
 | --- | --- |
 | Website | https://glyph.my/ |
 | Glyph server | https://api.glyph.my/v1/health |
+| Companion | https://ytdlp.glyph.my/v1/health |
 | Docs | https://docs.glyph.my/ |
 | App updates | https://api.github.com/repos/glyphmusic/apps/releases (falls back to the GitHub page when GitHub limits the API) |
 | Plugin list | https://raw.githubusercontent.com/glyphmusic/plugins/main/index.json |

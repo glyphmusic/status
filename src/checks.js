@@ -13,6 +13,7 @@ const PLUGIN_INDEX = "https://raw.githubusercontent.com/glyphmusic/plugins/main/
 export const SERVICES = [
   { id: "site", name: "Website", desc: "glyph.my", url: "https://glyph.my/", check: page },
   { id: "server", name: "Glyph server", desc: "Search, sync, accounts and jams", url: "https://api.glyph.my/v1/health", check: health },
+  { id: "companion", name: "Companion", desc: "YouTube songs and search through the Glyph server", url: "https://ytdlp.glyph.my/v1/health", check: health },
   { id: "docs", name: "Docs", desc: "docs.glyph.my", url: "https://docs.glyph.my/", check: page },
   { id: "updates", name: "App updates", desc: "New versions of the app, from GitHub", url: `https://api.github.com/repos/${RELEASES_REPO}/releases?per_page=1`, check: releases },
   { id: "plugins", name: "Plugin list", desc: "The checked plugins in the app, from GitHub", url: PLUGIN_INDEX, check: pluginIndex },
