@@ -13,6 +13,7 @@ Every 5 minutes (cron trigger):
 | --- | --- |
 | Website | https://glyph.my/ |
 | Glyph server | https://api.glyph.my/v1/health |
+| AI assistants (MCP) | https://api.glyph.my/.well-known/oauth-protected-resource + POST https://docs.glyph.my/mcp (`ping`) |
 | Companion | https://ytdlp.glyph.my/v1/health |
 | Docs | https://docs.glyph.my/ |
 | App updates | https://api.github.com/repos/glyphmusic/apps/releases (falls back to the GitHub page when GitHub limits the API) |
@@ -43,8 +44,8 @@ node scripts/say.mjs --for server --down "The Glyph server is down. We are on it
 node scripts/say.mjs --info "Short maintenance tonight at 22:00."
 ```
 
-- `--for`: parts `site`, `server`, `companion`, `docs`, `updates`, `plugins`,
-  or groups `github` (updates, plugins), `backend` (server, companion),
+- `--for`: parts `site`, `server`, `mcp`, `companion`, `docs`, `updates`, `plugins`,
+  or groups `github` (updates, plugins), `backend` (server, mcp, companion),
   `websites` (site, docs); several with commas. Without it: all of Glyph.
 - Colour: `--issue` yellow (default), `--down` red, `--info` pink.
 - Saying again for the same parts changes that message; messages for other

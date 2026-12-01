@@ -14,13 +14,14 @@ const PLUGIN_INDEX = "https://raw.githubusercontent.com/glyphmusic/plugins/main/
 // (scripts/say.mjs --for github). "all" (or nothing) means every part.
 export const GROUPS = {
   github: ["updates", "plugins"],
-  backend: ["server", "companion"],
+  backend: ["server", "mcp", "companion"],
   websites: ["site", "docs"],
 };
 
 export const SERVICES = [
   { id: "site", name: "Website", desc: "glyph.my", url: "https://glyph.my/", check: page },
   { id: "server", name: "Glyph server", desc: "Search, sync, accounts and jams", url: "https://api.glyph.my/v1/health", check: health },
+  { id: "mcp", name: "AI assistants (MCP)", desc: "Account MCP relay and docs MCP", url: "https://api.glyph.my/.well-known/oauth-protected-resource", docsUrl: "https://docs.glyph.my/mcp", check: mcpCheck },
   { id: "companion", name: "Companion", desc: "YouTube songs and search through the Glyph server", url: "https://ytdlp.glyph.my/v1/health", check: health },
   { id: "docs", name: "Docs", desc: "docs.glyph.my", url: "https://docs.glyph.my/", check: page },
   { id: "updates", name: "App updates", desc: "New versions of the app, from GitHub", url: `https://api.github.com/repos/${RELEASES_REPO}/releases?per_page=1`, check: releases },
@@ -53,6 +54,59 @@ async function health(svc) {
   if (!res.ok) return { state: "down", note: `HTTP ${res.status}`, ms };
   try { await res.json(); } catch { return { state: "slow", note: "Odd answer", ms }; }
   return { state: speed(ms), note: "", ms };
+}
+
+async function postJson(url, body) {
+  const start = Date.now();
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "user-agent": UA, "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify(body),
+    redirect: "follow",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+    cf: { cacheTtl: 0 },
+  });
+  return { res, ms: Date.now() - start };
+}
+
+async function mcpCheck(svc) {
+  const [relay, docs] = await Promise.all([
+    get(svc.url, "application/json").catch((e) => ({ err: e })),
+    postJson(svc.docsUrl, { jsonrpc: "2.0", id: 1, method: "ping" }).catch((e) => ({ err: e })),
+  ]);
+  let relayOk = false, relayNote = "", relayMs = 0;
+  if (relay.err) {
+    relayNote = relay.err.name === "TimeoutError" ? "Relay timeout" : "Relay unreachable";
+  } else {
+    relayMs = relay.ms;
+    if (relay.res.status === 404) {
+      relayNote = "Relay disabled";
+    } else if (!relay.res.ok) {
+      relayNote = `Relay HTTP ${relay.res.status}`;
+    } else {
+      const j = await relay.res.json().catch(() => null);
+      if (j && typeof j.resource === "string" && j.resource.endsWith("/mcp")) relayOk = true;
+      else relayNote = "Relay odd answer";
+    }
+  }
+  let docsOk = false, docsNote = "", docsMs = 0;
+  if (docs.err) {
+    docsNote = docs.err.name === "TimeoutError" ? "Docs MCP timeout" : "Docs MCP unreachable";
+  } else {
+    docsMs = docs.ms;
+    if (!docs.res.ok) {
+      docsNote = `Docs MCP HTTP ${docs.res.status}`;
+    } else {
+      const j = await docs.res.json().catch(() => null);
+      if (j && j.jsonrpc === "2.0" && j.result && !j.error) docsOk = true;
+      else docsNote = "Docs MCP odd answer";
+    }
+  }
+  const ms = Math.max(relayMs, docsMs) || null;
+  if (!relayOk && !docsOk) return { state: "down", note: [relayNote, docsNote].filter(Boolean).join(" · "), ms };
+  if (!relayOk) return { state: "down", note: relayNote, ms };
+  if (!docsOk) return { state: "slow", note: docsNote, ms };
+  return { state: speed(ms || 0), note: "", ms };
 }
 
 async function releases(svc) {

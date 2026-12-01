@@ -38,7 +38,7 @@ export function renderPage(st) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>Status · Glyph</title>
-<meta name="description" content="Is Glyph working? Live checks of the website, server, docs, app updates and plugins.">
+<meta name="description" content="Is Glyph working? Live checks of the website, server, MCP, docs, app updates and plugins.">
 <meta name="theme-color" content="#030303">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="preconnect" href="https://fonts.googleapis.com">

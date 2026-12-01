@@ -5,8 +5,8 @@
 //   node scripts/say.mjs --for server,companion --down "Text"
 //   node scripts/say.mjs --info "Text"                    note (pink); --down = outage (red)
 //   node scripts/say.mjs --id <id> "Text"                 change one open message
-// Parts: site, server, companion, docs, updates, plugins. Groups: github
-// (updates, plugins), backend (server, companion), websites (site, docs).
+// Parts: site, server, mcp, companion, docs, updates, plugins. Groups: github
+// (updates, plugins), backend (server, mcp, companion), websites (site, docs).
 // Saying again for the same parts changes that message; other parts' messages
 // stay as they are. It is kept as an incident until clear.mjs ends it.
 import { admin, parseArgs } from "./api.mjs";
