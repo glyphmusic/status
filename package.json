@@ -7,6 +7,7 @@
     "deploy": "npx wrangler deploy",
     "say": "node scripts/say.mjs",
     "clear": "node scripts/clear.mjs",
-    "list": "node scripts/list.mjs"
+    "list": "node scripts/list.mjs",
+    "history": "node scripts/history.mjs"
   }
 }

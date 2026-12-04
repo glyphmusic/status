@@ -15,6 +15,7 @@ import { renderPage } from "./page.js";
 import ico from "./glyph.ico";
 
 const HISTORY = 288; // 24 h of 5-minute runs
+const ARCHIVE_DAYS = 7; // kept in the Durable Object (GET /api/history)
 const RANK = { up: 0, slow: 1, down: 2 };
 const LEVEL_RANK = { info: 0, issue: 1, down: 2 };
 const CODE = { up: "u", slow: "s", down: "d" };
@@ -82,6 +83,7 @@ export default {
         return s ? json(s) : fail(404, `No part "${one[1]}". Parts: ${SERVICES.map((x) => x.id).join(", ")}.`);
       }
       if (rest === "/messages") return json(st.messages);
+      if (rest === "/history") return history(url, env);
       if (rest === "/incidents") return json(st.incidents);
       return fail(404, "Not found. GET /api lists every address.");
     }
@@ -110,6 +112,7 @@ const API_INDEX = {
     "GET /api/services/{id}": `One part. Ids: ${SERVICES.map((s) => s.id).join(", ")}.`,
     "GET /api/messages": "Open messages from the Glyph team (each names the parts it is about; none = all of Glyph).",
     "GET /api/incidents": "Messages of the last 30 days, open and closed, with every change.",
+    "GET /api/history": "Checks of the last 7 days where a part was not fine or needed a second try. ?all=1 for every check, ?days=1..7.",
     "GET /api/live": "WebSocket. Sends {\"t\":\"status\",\"data\":<same as /api/status>} after every check and whenever a message changes. Send \"ping\" now and then, the answer is \"pong\".",
   },
   states: { up: "works", slow: "slow or odd answer", down: "does not answer", unknown: "not checked yet" },
@@ -127,6 +130,22 @@ async function shared(env, ctx) {
   const text = JSON.stringify(await load(env), null, 1);
   ctx.waitUntil(cache.put(key, new Response(text, { headers: { "content-type": "application/json", "cache-control": `public, max-age=${SHARE_S}` } })));
   return text;
+}
+
+// GET /api/history: checks of the last 7 days from the archive. By default
+// only the ones where a part was not fine (or needed a second try);
+// ?all=1 gives every check, ?days=1..7 limits how far back.
+async function history(url, env) {
+  const days = Math.min(7, Math.max(1, parseInt(url.searchParams.get("days") || "7", 10) || 7));
+  const all = url.searchParams.get("all") === "1";
+  const cache = caches.default;
+  const key = new Request(`https://status.glyph.my/__shared/history?days=${days}&all=${all ? 1 : 0}`);
+  const hit = await cache.match(key);
+  if (hit) return json(await hit.text());
+  const checks = await env.LIVE.get(env.LIVE.idFromName("all")).history(days, all);
+  const text = JSON.stringify({ days, only_problems: !all, from: new Date(Date.now() - days * 86400000).toISOString(), checks }, null, 1);
+  await cache.put(key, new Response(text, { headers: { "content-type": "application/json", "cache-control": "public, max-age=60" } }));
+  return json(text);
 }
 
 // Sends the new status to every open page.
@@ -156,14 +175,26 @@ async function check(env) {
       since: prev && prev.state === r.state ? prev.since : now,
     };
   }
-  const run = { t: now, s: {}, m: {}, n: {} };
+  const run = { t: now, s: {}, m: {}, n: {}, r: {} };
   for (const r of results) {
     run.s[r.id] = CODE[r.state];
     if (r.ms != null) run.m[r.id] = r.ms;
     if (r.state !== "up" && r.note) run.n[r.id] = r.note;
+    if (r.first) run.r[r.id] = r.first;
   }
   const history = [...(old.history || []), run].slice(-HISTORY);
-  const stored = { checked_at: now, services, history };
+  // Every check also goes into the 7-day archive (SQLite in the Durable
+  // Object); it answers with each part's uptime over those days.
+  let week = old.week || null;
+  try {
+    const live = env.LIVE.get(env.LIVE.idFromName("all"));
+    // First run with the archive: start it with the 24 h already in KV.
+    if (!old.week) await live.seed(old.history || []);
+    week = await live.record(run);
+  } catch (e) {
+    console.log("archive failed", e && e.message);
+  }
+  const stored = { checked_at: now, services, history, week };
   await env.STATUS.put("status", JSON.stringify(stored));
   await push(env, await load(env, { stored }));
 }
@@ -332,6 +363,7 @@ async function load(env, given = {}) {
       response_ms: s ? s.ms : null,
       message: m && { id: m.id, level: m.level, text: m.text, since: m.since, for_all: !m.services.length },
       uptime_24h: runs.length ? Math.round((good / runs.length) * 1000) / 10 : null,
+      uptime_7d: stored && stored.week && stored.week[svc.id] != null ? stored.week[svc.id] : null,
       // One letter per check, oldest first: u = works, s = slow, d = down, - = not checked.
       history_24h: history.map((h) => h.s[svc.id] || "-").join(""),
     };
@@ -352,8 +384,9 @@ async function load(env, given = {}) {
     message: top && { id: top.id, text: top.text, level: top.level, since: top.since, updated: top.updated, services: top.services, service_names: top.service_names },
     messages,
     services,
-    // Every check of the last 24 h, oldest first: s = state letter, m = answer time in ms, n = why (if not fine).
-    checks: history.map((h) => ({ t: h.t, s: h.s, m: h.m || {}, n: h.n || {} })),
+    // Every check of the last 24 h, oldest first: s = state letter, m = answer time in ms, n = why (if not fine),
+    // r = what the first try said when a part was down and got a second try.
+    checks: history.map((h) => ({ t: h.t, s: h.s, m: h.m || {}, n: h.n || {}, r: h.r || {} })),
     incidents: list,
     groups: GROUPS,
     history_from: history.length ? history[0].t : null,
@@ -368,6 +401,48 @@ export class Live extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    // 7-day archive: one row per check. `bad` = 1 when a part was not fine or
+    // needed a second try, so the problem list is a quick lookup.
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS checks (t TEXT PRIMARY KEY, bad INTEGER NOT NULL, data TEXT NOT NULL)");
+  }
+
+  // Called by the cron after each run. Keeps 7 days and returns each part's
+  // uptime over them (percent of checks that were not down).
+  record(run) {
+    const sql = this.ctx.storage.sql;
+    const bad = Object.values(run.s).some((c) => c !== "u") || Object.keys(run.r || {}).length > 0;
+    sql.exec("INSERT OR REPLACE INTO checks (t, bad, data) VALUES (?, ?, ?)", run.t, bad ? 1 : 0, JSON.stringify(run));
+    sql.exec("DELETE FROM checks WHERE t < ?", new Date(Date.now() - ARCHIVE_DAYS * 86400000).toISOString());
+    const total = {}, good = {};
+    for (const row of sql.exec("SELECT data FROM checks")) {
+      const s = JSON.parse(row.data).s || {};
+      for (const [id, c] of Object.entries(s)) {
+        total[id] = (total[id] || 0) + 1;
+        if (c !== "d") good[id] = (good[id] || 0) + 1;
+      }
+    }
+    const week = {};
+    for (const id of Object.keys(total)) week[id] = Math.round(((good[id] || 0) / total[id]) * 1000) / 10;
+    return week;
+  }
+
+  seed(runs) {
+    for (const run of runs) {
+      if (!run || !run.t || !run.s) continue;
+      const bad = Object.values(run.s).some((c) => c !== "u") ? 1 : 0;
+      this.ctx.storage.sql.exec("INSERT OR IGNORE INTO checks (t, bad, data) VALUES (?, ?, ?)", run.t, bad, JSON.stringify(run));
+    }
+  }
+
+  history(days, all) {
+    const from = new Date(Date.now() - days * 86400000).toISOString();
+    const rows = all
+      ? this.ctx.storage.sql.exec("SELECT data FROM checks WHERE t >= ? ORDER BY t", from)
+      : this.ctx.storage.sql.exec("SELECT data FROM checks WHERE t >= ? AND bad = 1 ORDER BY t", from);
+    return [...rows].map((row) => {
+      const h = JSON.parse(row.data);
+      return { t: h.t, s: h.s, m: h.m || {}, n: h.n || {}, r: h.r || {} };
+    });
   }
 
   async fetch(req) {

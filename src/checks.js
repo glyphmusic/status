@@ -132,13 +132,27 @@ async function pluginIndex(svc) {
   return { state: speed(ms), note: "", ms };
 }
 
+async function once(svc) {
+  try {
+    return await svc.check(svc);
+  } catch (e) {
+    const note = e && e.name === "TimeoutError" ? "No answer" : "Can't connect";
+    return { state: "down", note, ms: null };
+  }
+}
+
+// A part that is down gets one more try a few seconds later, so a single lost
+// request does not show as an outage. The second try counts; `first` keeps
+// what the first one said, so the 7-day archive still shows the hiccup.
+// Slow is not tried again: a slow first answer is what users feel too.
+const RETRY_WAIT_MS = 3000;
+
 export async function runChecks() {
   return Promise.all(SERVICES.map(async (svc) => {
-    try {
-      return { id: svc.id, ...(await svc.check(svc)) };
-    } catch (e) {
-      const note = e && e.name === "TimeoutError" ? "No answer" : "Can't connect";
-      return { id: svc.id, state: "down", note, ms: null };
-    }
+    const a = await once(svc);
+    if (a.state !== "down") return { id: svc.id, ...a };
+    await new Promise((r) => setTimeout(r, RETRY_WAIT_MS));
+    const b = await once(svc);
+    return { id: svc.id, ...b, first: a.note || "down" };
   }));
 }

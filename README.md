@@ -19,8 +19,21 @@ Every 5 minutes (cron trigger):
 | App updates | https://api.github.com/repos/glyphmusic/apps/releases (falls back to the GitHub page when GitHub limits the API) |
 | Plugin list | https://raw.githubusercontent.com/glyphmusic/plugins/main/index.json |
 
+A part that is down gets a second try 3 seconds later; only the second try
+counts, so one lost request is not an outage. Slow is not tried again.
+
 The last results and 24 hours of history live in KV (key `status`, one write
-per run = 288 a day; the free plan allows 1000).
+per run = 288 a day; the free plan allows 1000). Every check is also kept for
+**7 days** in the Durable Object `Live` (SQLite), so problems nobody saw at
+the time can still be found:
+
+```powershell
+node scripts/history.mjs
+```
+
+It lists every check where a part was slow, down or only worked on the
+second try, and the uptime of each part over the 7 days (`--days 2` for
+less).
 
 ## Post a message
 
@@ -96,6 +109,7 @@ Free to use, `access-control-allow-origin: *`. Also under `/api/v1/...`.
 | `GET /api/services/{id}` | One part |
 | `GET /api/messages` | Open messages |
 | `GET /api/incidents` | Messages of the last 30 days with every change |
+| `GET /api/history` | Checks of the last 7 days where something was wrong; `?all=1` every check, `?days=1..7` |
 | `GET /api/live` | WebSocket: `{"t":"status","data":...}` on every change; send `ping`, get `pong` |
 | `POST /api/admin/messages` | Owner only (Bearer token): `say`, `clear`, `list` |
 
@@ -107,10 +121,12 @@ Free to use, `access-control-allow-origin: *`. Also under `/api/v1/...`.
 - `message`: the worst open message, for app versions that know only one
 - `services`: each with `state` (the check: `up`, `slow`, `down`),
   `shown_state` (the check, or worse when a message says so), `message`
-  (the worst open message about it), `note`, `since`, `uptime_24h` and
+  (the worst open message about it), `note`, `since`, `uptime_24h`,
+  `uptime_7d` and
   `history_24h` (one letter per check: `u` works, `s` slow, `d` down)
 - `checks`: every check of the last 24 h (`t` time, `s` state letters,
-  `m` answer times in ms, `n` why a part was not fine)
+  `m` answer times in ms, `n` why a part was not fine, `r` what the first
+  try said when a part needed a second one)
 - `incidents`: past and open messages, newest first (`id`, `start`, `end`,
   `level`, `text`, `services`, `updates`)
 - `groups`: the group names `--for` knows
@@ -134,7 +150,7 @@ Code in `src/`: `checks.js` = what is checked, `index.js` = cron, KV and
 the JSON, `page.js` = the page and its look (copied from the site's
 `panel.css` and `glow.js` in glyph-server; `glow.js.txt` is that script),
 `client.js.txt` = the live part in the browser (bars, tooltips, live
-socket). `scripts/` = say, clear and list.
+socket). `scripts/` = say, clear, list and history.
 
 ```powershell
 npx wrangler deploy
