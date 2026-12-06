@@ -138,10 +138,11 @@ cost few KV reads.
 
 All Workers of the account share **100,000 requests a day** (reset 00:00 UTC);
 past that they answer with an error until the reset, the server too. So
-readers ask rarely: the page once and then live over its socket (every 5
-minutes without it), the app (Settings > Status and
-the mark next to the profile picture) at start and every 30 minutes, and every
-refresh button waits longer after each press. KV allows 100,000 reads and
+readers ask rarely: the page and the app (Settings > Status and the mark next
+to the profile picture) ask once at start and then stay live over `/api/live`
+(falling back to every 5 minutes without the socket, plus an immediate
+throttled check when the app hits a network/server error), and every refresh
+button waits longer after each press. KV allows 100,000 reads and
 1,000 writes a day; the cron writes about 290 times.
 
 ## Change and deploy
