@@ -134,7 +134,19 @@ function glyphGlow(glowEl, asciiEl, titlebarH) {
   addEventListener("resize", () => { resize(); draw(); });
   const api = { palette(a, b, d) { ramps(hex(a), hex(b), hex(d)); draw(); } };
   if (reduce) return api;
-  // The field runs at 15 fps here (the app: 30, ASCII 15); paused while hidden.
-  setInterval(() => { if (!document.hidden) draw(); }, 1000 / 15);
+  // Skip a refresh only if the next one will still arrive within 1/24 s.
+  const maxFrameMs = Math.floor(1000 / 24);
+  let painted = performance.now(), previous, refresh = 0;
+  function frame(now) {
+    // Budget for missed refreshes immediately. Ease back by 0.5 ms per
+    // tick so alternating short and long intervals cannot lock us to 20 fps.
+    if (previous !== undefined) refresh = Math.max(refresh - 0.5, Math.min(maxFrameMs, now - previous));
+    previous = now;
+    requestAnimationFrame(frame);
+    if (document.hidden || now - painted + refresh <= maxFrameMs) return;
+    painted = now;
+    draw();
+  }
+  requestAnimationFrame(frame);
   return api;
 }
