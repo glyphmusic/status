@@ -5,6 +5,8 @@
 //   "incidents" the owner's messages, open and past (POST /api/admin/messages,
 //               used by scripts/say.mjs and clear.mjs)
 //   "message"   older single message; only read until a new message replaces it
+//   "announcements" messages the app shows as a dialog to everyone who has not
+//               seen them yet (POST /api/admin/announcements)
 // Open pages stay connected to the Durable Object `Live` (GET /api/live, a
 // WebSocket) and get every new status at once: after each check and right
 // after a message is posted, changed or taken down.
@@ -28,6 +30,8 @@ const SHARED_KEY = "https://status.glyph.my/__shared/status.json";
 // KV keeps a read at the edge this long (30 s is the shortest it allows).
 const KV_TTL = 30;
 const MAX_TEXT = 2000;
+const MAX_TITLE = 120;
+const MAX_ANNOUNCEMENTS = 20;
 
 const JSON_HEADERS = {
   "content-type": "application/json; charset=utf-8",
@@ -50,6 +54,7 @@ export default {
       return new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET, HEAD, OPTIONS", "access-control-max-age": "86400" } });
     }
     if (path === "/api/admin/messages") return admin(req, env, ctx);
+    if (path === "/api/admin/announcements") return announce(req, env);
     if (req.method !== "GET" && req.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
 
     if (path === "/favicon.ico") {
@@ -83,6 +88,7 @@ export default {
         return s ? json(s) : fail(404, `No part "${one[1]}". Parts: ${SERVICES.map((x) => x.id).join(", ")}.`);
       }
       if (rest === "/messages") return json(st.messages);
+      if (rest === "/announcements") return json(st.announcements);
       if (rest === "/history") return history(url, env);
       if (rest === "/incidents") return json(st.incidents);
       return fail(404, "Not found. GET /api lists every address.");
@@ -111,9 +117,10 @@ const API_INDEX = {
     "GET /api/services": "Every part.",
     "GET /api/services/{id}": `One part. Ids: ${SERVICES.map((s) => s.id).join(", ")}.`,
     "GET /api/messages": "Open messages from the Glyph team (each names the parts it is about; none = all of Glyph).",
+    "GET /api/announcements": "Messages the app shows once as a dialog to everyone who has not seen them yet.",
     "GET /api/incidents": "Messages of the last 30 days, open and closed, with every change.",
     "GET /api/history": "Checks of the last 7 days where a part was not fine or needed a second try. ?all=1 for every check, ?days=1..7.",
-    "GET /api/live": "WebSocket. Sends {\"t\":\"status\",\"data\":<same as /api/status>} after every check and whenever a message changes. Send \"ping\" now and then, the answer is \"pong\".",
+    "GET /api/live": "WebSocket. Sends {\"t\":\"status\",\"data\":<same as /api/status>} after every check and whenever a message changes. Also {\"t\":\"announce\",\"data\":{id, title, text, at}} when the owner sends a message to every open app. Send \"ping\" now and then, the answer is \"pong\".",
   },
   states: { up: "works", slow: "slow or odd answer", down: "does not answer", unknown: "not checked yet" },
   levels: { info: "note", issue: "problem", down: "outage" },
@@ -149,14 +156,17 @@ async function history(url, env) {
 }
 
 // Sends the new status to every open page.
-async function push(env, st) {
+const push = (env, st) => broadcast(env, { t: "status", data: st });
+
+// Sends one event to every open page and app. Returns how many got it, or
+// null when sending failed.
+async function broadcast(env, event) {
   try {
-    await env.LIVE.get(env.LIVE.idFromName("all")).fetch("https://live/broadcast", {
-      method: "POST",
-      body: JSON.stringify({ t: "status", data: st }),
-    });
+    const r = await env.LIVE.get(env.LIVE.idFromName("all")).fetch("https://live/broadcast", { method: "POST", body: JSON.stringify(event) });
+    return r.ok ? Number(await r.text()) : null;
   } catch (e) {
     console.log("push failed", e && e.message);
+    return null;
   }
 }
 
@@ -235,10 +245,8 @@ const sameParts = (a, b) => (a || []).join(",") === (b || []).join(",");
 //   { "action": "list" }                     open messages
 // Needs the header "authorization: Bearer <ADMIN_TOKEN>" (a Worker secret).
 async function admin(req, env, ctx) {
-  if (req.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
-  if (!env.ADMIN_TOKEN || !(await sameSecret(req.headers.get("authorization") || "", `Bearer ${env.ADMIN_TOKEN}`))) return fail(401, "Wrong or missing token.");
-  let body;
-  try { body = await req.json(); } catch { return fail(400, "Send JSON."); }
+  const { body, denied } = await ownerBody(req, env);
+  if (denied) return denied;
 
   const list = (await incidents(env, true)).map((i) => ({ ...i, id: i.id || newId(i.start), services: i.services || [] }));
   const open = list.filter((i) => !i.end);
@@ -298,6 +306,62 @@ async function admin(req, env, ctx) {
   return json({ ...result, overall: st.overall });
 }
 
+// The JSON body of an owner's POST, or the answer that turns it away.
+async function ownerBody(req, env) {
+  if (req.method !== "POST") return { denied: new Response("Method not allowed", { status: 405, headers: { allow: "POST" } }) };
+  if (!env.ADMIN_TOKEN || !(await sameSecret(req.headers.get("authorization") || "", `Bearer ${env.ADMIN_TOKEN}`))) return { denied: fail(401, "Wrong or missing token.") };
+  const body = await req.json().catch(() => null);
+  return body && typeof body === "object" ? { body } : { denied: fail(400, "Send JSON.") };
+}
+
+// Messages every app shows as a dialog. Body (JSON):
+//   { "action": "send", "text": "...", "title": "...", "keep": false }
+//     goes to the apps open right now; with "keep": true also to everyone who
+//     opens Glyph within "days" (1..365, default 30) and has not seen it
+//   { "action": "remove", "id": "..." }      stops showing a kept message
+//   { "action": "list" }                     kept messages
+// The answer always has the kept messages. Same token as /api/admin/messages.
+async function announce(req, env) {
+  const { body, denied } = await ownerBody(req, env);
+  if (denied) return denied;
+  let list = liveAnnouncements(await env.STATUS.get("announcements", "json"));
+  if (body.action === "list") return json({ announcements: list });
+
+  if (body.action === "remove") {
+    if (!list.some((a) => a.id === body.id)) return fail(404, "No such message.");
+    list = list.filter((a) => a.id !== body.id);
+    await saveAnnouncements(env, list);
+    return json({ announcements: list });
+  }
+  if (body.action !== "send") return fail(400, 'Action must be "send", "remove" or "list".');
+
+  const text = String(body.text || "").trim();
+  const title = String(body.title || "").trim();
+  if (!text) return fail(400, "No text.");
+  if (text.length > MAX_TEXT) return fail(400, `The text is longer than ${MAX_TEXT} characters.`);
+  if (title.length > MAX_TITLE) return fail(400, `The title is longer than ${MAX_TITLE} characters.`);
+  const at = new Date().toISOString();
+  const item = { id: newId(at), title, text, at };
+  if (body.keep === true) {
+    const days = body.days == null ? 30 : body.days;
+    if (!Number.isInteger(days) || days < 1 || days > 365) return fail(400, "Days must be between 1 and 365.");
+    if (list.length >= MAX_ANNOUNCEMENTS) return fail(400, `At most ${MAX_ANNOUNCEMENTS} kept messages. Remove one first.`);
+    list = [{ ...item, until: new Date(Date.now() + days * 86400000).toISOString() }, ...list];
+    await saveAnnouncements(env, list);
+  }
+  const sent = await broadcast(env, { t: "announce", data: item });
+  // A kept message still reaches everyone later; one only for now is lost.
+  if (sent === null && body.keep !== true) return fail(502, "The message could not be sent. Try again.");
+  return json({ sent: sent || 0, announcements: list });
+}
+
+const liveAnnouncements = (list) => (Array.isArray(list) ? list : []).filter((a) => a && a.id && a.text && Date.parse(a.until) > Date.now());
+
+async function saveAnnouncements(env, list) {
+  await env.STATUS.put("announcements", JSON.stringify(list));
+  await caches.default.delete(new Request(SHARED_KEY));
+}
+
 function newId(iso) {
   const t = Date.parse(iso) || Date.now();
   return t.toString(36) + Math.random().toString(36).slice(2, 6);
@@ -311,9 +375,10 @@ async function sameSecret(a, b) {
 
 // The public shape, served as /api/status for the page and the app.
 async function load(env, given = {}) {
-  const [stored, past] = await Promise.all([
+  const [stored, past, announcements] = await Promise.all([
     given.stored || env.STATUS.get("status", given.fresh ? "json" : { type: "json", cacheTtl: KV_TTL }),
     given.past || incidents(env, given.fresh),
+    env.STATUS.get("announcements", { type: "json", cacheTtl: KV_TTL }),
   ]);
   const history = (stored && stored.history) || [];
 
@@ -383,6 +448,8 @@ async function load(env, given = {}) {
     checked_at: stored ? stored.checked_at : null,
     message: top && { id: top.id, text: top.text, level: top.level, since: top.since, updated: top.updated, services: top.services, service_names: top.service_names },
     messages,
+    // Dialogs for everyone who has not seen them yet (the app remembers which).
+    announcements: liveAnnouncements(announcements),
     services,
     // Every check of the last 24 h, oldest first: s = state letter, m = answer time in ms, n = why (if not fine),
     // r = what the first try said when a part was down and got a second try.

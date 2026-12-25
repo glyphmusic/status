@@ -88,6 +88,19 @@ Every message is kept as an incident (KV key `incidents`, 30 days). The bars
 of the parts it was about show it as a pink line, and their tooltip shows the
 message that was up then.
 
+## Message to every app
+
+The app shows these as a dialog. They are sent from the app (Server >
+Messages) or with `glyph announce send "Text"`; the server passes them on to
+`POST /api/admin/announcements` with the same owner token (its secret
+`STATUS_ADMIN_TOKEN`).
+
+- Normal: only apps that are open right now get it, over the live socket.
+  Nothing is stored.
+- `keep`: it is also stored (KV key `announcements`, 1 to 365 days, default
+  30) and part of `/api/status`, so people who open Glyph later see it once.
+  The app remembers which ones it has shown.
+
 ## Live
 
 Open pages keep a WebSocket to `/api/live` (Durable Object `Live`, with
@@ -108,10 +121,12 @@ Free to use, `access-control-allow-origin: *`. Also under `/api/v1/...`.
 | `GET /api/services` | Every part |
 | `GET /api/services/{id}` | One part |
 | `GET /api/messages` | Open messages |
+| `GET /api/announcements` | Kept messages the app shows once as a dialog |
 | `GET /api/incidents` | Messages of the last 30 days with every change |
 | `GET /api/history` | Checks of the last 7 days where something was wrong; `?all=1` every check, `?days=1..7` |
-| `GET /api/live` | WebSocket: `{"t":"status","data":...}` on every change; send `ping`, get `pong` |
+| `GET /api/live` | WebSocket: `{"t":"status","data":...}` on every change, `{"t":"announce","data":...}` for a message to every app; send `ping`, get `pong` |
 | `POST /api/admin/messages` | Owner only (Bearer token): `say`, `clear`, `list` |
+| `POST /api/admin/announcements` | Owner only: `send`, `remove`, `list` |
 
 `/api/status`:
 - `overall`: `ok`, `partial`, `major` or `unknown`
